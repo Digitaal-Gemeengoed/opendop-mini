@@ -189,3 +189,15 @@ test("een stuk dat afwijkt en nog niet aan de beurt is, houdt het dossier tegen"
   const k = (await vraag("GET", "/vernietiging/kandidaten", undefined, IB1)).json().kandidaten;
   assert.ok(!k.some((x) => x.object === d), "niet op de lijst zolang een stuk erin blijvend bewaard wordt");
 });
+
+test("dossier versie 2 met soort; de laatste wijziging met wie", { skip: overslaan }, async () => {
+  const t = (await vraag("GET", "/objecttypen/dossier")).json();
+  assert.equal(t.versie, 2);
+  assert.ok(t.schema.properties.soort.enum.includes("projectdossier"));
+  const d = await vraag("POST", "/objecten", { objecttype: "dossier", metadata: { naam: "Nieuwbouw school", soort: "projectdossier", vertrouwelijkheid: "intern" } });
+  assert.equal(d.statusCode, 201, d.body);
+  assert.equal(d.json().objecttype.versie, 2);
+  assert.equal(d.json().laatsteWijziging.door, "Mieke");
+  // Versie 1 blijft bruikbaar.
+  assert.equal((await vraag("GET", "/objecttypen/dossier?versie=1")).json().versie, 1);
+});

@@ -305,8 +305,13 @@ export async function leesObject(c: Client, id: string): Promise<ObjectMetStaat>
     volgnummer: Number(o.laatste_volgnummer),
     volledigheid: { volledig: t.ontbreekt.length === 0, ontbreekt: t.ontbreekt },
   }, o, type);
+  // Wie het laatst iets vastlegde (voor de kolom "Gewijzigd door" in de verkenner).
+  const l = await c.query("SELECT tijdstip, actor FROM gebeurtenissen WHERE object_id = $1 ORDER BY volgnummer DESC LIMIT 1", [id]);
+  const laatste = l.rows[0]
+    ? { op: l.rows[0].tijdstip.toISOString(), door: l.rows[0].actor?.afgeschermd ? null : ((l.rows[0].actor?.naam as string | undefined) ?? (l.rows[0].actor?.sub as string | undefined) ?? null) }
+    : null;
   // Een aggregatie, of een stuk in een aggregatie: wat het erft (OA-ontwerp aggregaties).
-  return metErfenis(c, verrijkt, o, type);
+  return metErfenis(c, { ...verrijkt, laatsteWijziging: laatste }, o, type);
 }
 
 

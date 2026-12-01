@@ -1,5 +1,11 @@
 # Wijzigingen
 
+## 0.22.1 — 2026-12-01
+
+- De standaardtypen bevatten dossier versie 2 (met soort); nieuwe dossiers krijgen die versie.
+- Een object noemt zijn laatste vastlegging en wie die deed (`laatsteWijziging`), voor de kolom *Gewijzigd door* in de verkenner.
+- oa-contract 0.16.3.
+
 ## 0.22.0 — 2026-12-01
 
 - **Aggregaties** (migratie 015): map, dossier en zaak als object zonder inhoud (gedeelde standaardtypen), en een object erin via `POST /objecten/:id/onderdeel-van` (met gebeurtenis; geen kringen, geen persoonlijke stukken). `GET /objecten/:id/onderdelen`.
