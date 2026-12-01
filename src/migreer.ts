@@ -2,13 +2,13 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { OBJECTTYPE_DOCUMENT_V1 } from "@digitaalgemeengoed/oa-contract";
+import { AGGREGATIETYPEN, OBJECTTYPE_DOCUMENT_V1 } from "@digitaalgemeengoed/oa-contract";
 
 const map = join(dirname(fileURLToPath(import.meta.url)), "..", "migraties");
 
 /**
  * Voert de migraties uit en zet de startgegevens neer: de aangesloten
- * gemeenten en het gedeelde objecttype "document".
+ * gemeenten en de gedeelde objecttypen (document, map, dossier, zaak).
  */
 export async function migreer(url: string, opties: { appWachtwoord?: string; gemeenten?: { id: string; naam: string }[] } = {}) {
   const c = new pg.Client({ connectionString: url });
@@ -31,12 +31,14 @@ export async function migreer(url: string, opties: { appWachtwoord?: string; gem
     for (const g of opties.gemeenten ?? []) {
       await c.query("INSERT INTO gemeenten (id, naam) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET naam = EXCLUDED.naam", [g.id, g.naam]);
     }
-    const t = OBJECTTYPE_DOCUMENT_V1;
-    await c.query(
-      `INSERT INTO objecttypen (gemeente, naam, versie, titel, schema, status)
-       VALUES ('*', $1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
-      [t.naam, t.versie, t.titel, JSON.stringify(t.schema), t.status],
-    );
+    // Gedeelde standaardtypen: document, en de aggregaties map, dossier en zaak.
+    for (const t of [OBJECTTYPE_DOCUMENT_V1, ...AGGREGATIETYPEN]) {
+      await c.query(
+        `INSERT INTO objecttypen (gemeente, naam, versie, titel, schema, status)
+         VALUES ('*', $1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
+        [t.naam, t.versie, t.titel, JSON.stringify(t.schema), t.status],
+      );
+    }
   } finally {
     await c.end();
   }

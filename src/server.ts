@@ -37,6 +37,7 @@ import {
   legAnonimiseringVast,
 } from "./objecten.js";
 import { meetKwaliteit } from "./kwaliteit.js";
+import { onderdelen, volgClassificatie, zetOnderdeelVan } from "./aggregaties.js";
 import {
   SELECTIELIJSTEN,
   beoordeelVoorstel,
@@ -419,6 +420,8 @@ export function bouwServer(opties: { middelen: Middelen; zoekindex: Zoekindex; d
             einddatumProcesobject: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
             toetsvragenBevestigd: { type: "boolean" },
             verwachteVolgnummer: { type: "integer" },
+            // In een map, dossier of zaak met een classificatie: waarom dit stuk afwijkt.
+            afwijkingReden: { type: "string", minLength: 10, maxLength: 1000 },
           },
         },
       },
@@ -617,6 +620,49 @@ export function bouwServer(opties: { middelen: Middelen; zoekindex: Zoekindex; d
       return leesGebeurtenissen(c, req.params.id);
     });
   });
+
+  // Aggregaties (OA-ontwerp aggregaties): wat erin zit, en een object erin of eruit.
+  app.get<{ Params: { id: string } }>("/objecten/:id/onderdelen", async (req) => {
+    const { gemeente, actor } = context(req);
+    return inGemeente(gemeente, async (c) => {
+      await toetsToegang(c, req.params.id, actor);
+      return onderdelen(c, req.params.id, actor);
+    });
+  });
+
+  app.post<{ Params: { id: string }; Body: { aggregatie: string | null; verwachteVolgnummer?: number } }>(
+    "/objecten/:id/onderdeel-van",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["aggregatie"],
+          additionalProperties: false,
+          properties: { aggregatie: { type: ["string", "null"], maxLength: 36 }, verwachteVolgnummer: { type: "integer" } },
+        },
+      },
+    },
+    async (req) => {
+      const { gemeente, actor } = context(req);
+      return inGemeente(gemeente, async (c) => {
+        await toetsToegang(c, req.params.id, actor);
+        if (req.body.aggregatie) await toetsToegang(c, req.body.aggregatie, actor);
+        return zetOnderdeelVan(c, gemeente, actor, req.params.id, req.body.aggregatie, req.body.verwachteVolgnummer);
+      });
+    },
+  );
+
+  app.post<{ Params: { id: string }; Body: { verwachteVolgnummer?: number } }>(
+    "/objecten/:id/classificatie/volgen",
+    { schema: { body: { type: "object", additionalProperties: false, properties: { verwachteVolgnummer: { type: "integer" } } } } },
+    async (req) => {
+      const { gemeente, actor } = context(req);
+      return inGemeente(gemeente, async (c) => {
+        await toetsToegang(c, req.params.id, actor);
+        return volgClassificatie(c, gemeente, actor, req.params.id, req.body?.verwachteVolgnummer);
+      });
+    },
+  );
 
   app.put<{ Params: { id: string }; Body: { aard: "zakelijk" | "persoonlijk" } }>(
     "/objecten/:id/aard",

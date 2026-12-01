@@ -20,6 +20,7 @@
  * logboek wie wat deed (verantwoording); bij een persoonlijk stuk ook dat niet.
  */
 import { randomUUID } from "node:crypto";
+import { nakomelingen } from "./aggregaties.js";
 import {
   STANDAARD_BEWAARINSTELLINGEN,
   rolWaarden,
@@ -132,8 +133,10 @@ export async function toetsBescherming(c: Client, id: string, wat: "onleesbaar" 
   const r = await c.query("SELECT aard, legal_hold FROM objecten WHERE identificatie = $1", [id]);
   if (!r.rowCount) throw new PlatformFout(404, "object-onbekend", "Dit object bestaat niet.");
   if (r.rows[0].legal_hold) throw LEGAL_HOLD();
-  if (wat === "pii" || r.rows[0].aard === "persoonlijk") return;
+  // Ook een legal hold op de map, het dossier of de zaak waar het stuk in zit.
   const o = await leesObject(c, id);
+  if (o.legalHold) throw LEGAL_HOLD();
+  if (wat === "pii" || r.rows[0].aard === "persoonlijk") return;
   const b = o.bewaren;
   if (!b) return; // nog niet geclassificeerd: geen bekende bewaartermijn
   if (b.waardering === "blijvend-bewaren") {
@@ -268,6 +271,8 @@ export async function kandidaten(c: Client, actor: Actor, soort: Soort): Promise
   const r = await c.query(
     `SELECT identificatie FROM objecten o
       WHERE o.aard = 'zakelijk' AND o.vernietigd IS NULL AND o.legal_hold IS NULL AND o.classificatie IS NOT NULL
+        -- Wat in een map, dossier of zaak zit, gaat mee met die aggregatie.
+        AND o.onderdeel_van IS NULL
         AND NOT EXISTS (SELECT 1 FROM vernietigingsregels r JOIN vernietigingslijsten l ON l.id = r.lijst
                          WHERE r.object = o.identificatie AND l.status IN ('concept', 'goedgekeurd'))
       ORDER BY o.aangemaakt LIMIT 2000`,
@@ -288,7 +293,19 @@ async function regelVoor(c: Client, id: string, soort: Soort): Promise<Vernietig
   if (soort === "vernietiging" && !(b.waardering === "vernietigen" && b.archiefactiedatum && b.archiefactiedatum <= vandaag())) return null;
   if (soort === "overbrenging" && b.waardering !== "blijvend-bewaren") return null;
   const type = await leesObjecttype(c, o.objecttype.naam, o.objecttype.versie).catch(() => null);
-  const titel = type ? (rolWaarden(type.schema, o.metadata).titel ?? null) : null;
+  let titel = type ? (rolWaarden(type.schema, o.metadata).titel ?? null) : null;
+  if (o.aggregatie) {
+    // Alles erin moet mee kunnen: geen legal hold, en wie afwijkt, ook nu aan de beurt voor dezelfde soort.
+    const onder = await nakomelingen(c, id);
+    for (const x of onder) {
+      const d = await leesObject(c, x);
+      if (d.vernietigd) continue;
+      if (d.legalHold || !d.bewaren) return null;
+      if (soort === "vernietiging" && !(d.bewaren.waardering === "vernietigen" && d.bewaren.archiefactiedatum && d.bewaren.archiefactiedatum <= vandaag())) return null;
+      if (soort === "overbrenging" && d.bewaren.waardering !== "blijvend-bewaren") return null;
+    }
+    titel = `${titel ?? o.aggregatie} (${o.aggregatie}, ${onder.length} ${onder.length === 1 ? "onderdeel" : "onderdelen"})`;
+  }
   return {
     object: id,
     objecttype: o.objecttype.naam,
@@ -441,11 +458,17 @@ export async function voerLijstUit(
       if (!(await regelVoor(c, object, l.soort))) {
         throw new PlatformFout(409, "geen-kandidaat", rij.legal_hold ? "Legal hold." : "Mag niet meer op deze lijst (classificatie of bewaartermijn gewijzigd).");
       }
-      await vernietigObject(c, m, gemeente, actor, rij, {
+      const wijze: Wijze = {
         soort: l.soort,
         lijst: id,
         ...(l.soort === "overbrenging" ? { archiefdienst: vraag.archiefdienst, kenmerk: vraag.kenmerk } : {}),
-      });
+      };
+      // Een aggregatie: eerst alles erin (het diepst eerst), dan de aggregatie zelf.
+      for (const x of await nakomelingen(c, object)) {
+        if ((await c.query("SELECT 1 FROM objecten WHERE identificatie = $1 AND vernietigd IS NOT NULL", [x])).rowCount) continue;
+        await vernietigObject(c, m, gemeente, actor, await vergrendelRij(c, x), wijze);
+      }
+      await vernietigObject(c, m, gemeente, actor, rij, wijze);
       // De titel stond er om het stuk te herkennen; in de verklaring hoort hij niet.
       await c.query("UPDATE vernietigingsregels SET titel = NULL, uitkomst = $3, op = now() WHERE lijst = $1 AND object = $2", [
         id,

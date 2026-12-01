@@ -39,6 +39,7 @@ import {
 } from "./objecten.js";
 import { ontsleutel, versleutel } from "./sleutelbeheer.js";
 import { toets } from "./validatie.js";
+import { statusdataVoorBewaren, toetsAfwijking } from "./aggregaties.js";
 
 /**
  * Classificeren, bewaren, vergrendelen en wijzigingsvoorstellen.
@@ -107,7 +108,7 @@ export async function publiceerClassificatiemodel(c: Client, gemeente: string, a
 // ---------------------------------------------------------------------------
 
 /** Wat leesObject aan een stuk toevoegt. */
-export async function verrijk(c: Client, o: ObjectMetStaat, rij: { classificatie: Classificatie | null; statusdata: Record<string, string> | null }, type: Objecttype): Promise<ObjectMetStaat> {
+export async function verrijk(c: Client, o: ObjectMetStaat, rij: { classificatie: Classificatie | null; statusdata: Record<string, string> | null; aggregatie?: string | null }, type: Objecttype): Promise<ObjectMetStaat> {
   const status = rolWaarden(type.schema, o.metadata).status ?? null;
   const actief = await leesClassificatiemodel(c);
   const eigen = rij.classificatie ? (rij.classificatie.modelversie === actief?.versie ? actief : await leesClassificatiemodel(c, rij.classificatie.modelversie)) : null;
@@ -118,7 +119,8 @@ export async function verrijk(c: Client, o: ObjectMetStaat, rij: { classificatie
     status,
     statusdata,
     classificatie: rij.classificatie,
-    bewaren: rij.classificatie && eigen ? bepaalBewaren(eigen.config, lijstVan(eigen.config), rij.classificatie, statusdata) : null,
+    // Bij een aggregatie gaat de bewaartermijn in bij afsluiten (zie aggregaties.ts).
+    bewaren: rij.classificatie && eigen ? bepaalBewaren(eigen.config, lijstVan(eigen.config), rij.classificatie, statusdataVoorBewaren(!!rij.aggregatie, statusdata, eigen.config.termijnStartBij)) : null,
     vergrendeld: o.aard !== "persoonlijk" && isVergrendeld(status, actief?.config) ? { status: status! } : null,
     voorstellen: open.rows[0].n,
   };
@@ -249,11 +251,13 @@ export async function legClassificatieVast(
   gemeente: string,
   actor: Actor,
   id: string,
-  vraag: { resultaat: string; attributen?: Record<string, string | boolean>; einddatumProcesobject?: string; toetsvragenBevestigd?: boolean; verwachteVolgnummer?: number },
+  vraag: { resultaat: string; attributen?: Record<string, string | boolean>; einddatumProcesobject?: string; toetsvragenBevestigd?: boolean; verwachteVolgnummer?: number; afwijkingReden?: string },
 ): Promise<ObjectMetStaat> {
   const staat = await vergrendel(c, id, vraag.verwachteVolgnummer);
   if (staat.aard === "persoonlijk") throw new PlatformFout(409, "persoonlijk-geen-classificatie", "Een persoonlijk stuk wordt niet geclassificeerd. Maak het eerst zakelijk.");
   await toetsVergrendeling(c, id, actor, "metadata");
+  // In een aggregatie met een classificatie: alleen afwijken met een reden.
+  await toetsAfwijking(c, gemeente, actor, id, vraag.afwijkingReden);
   const model = await leesClassificatiemodel(c);
   if (!model) throw new PlatformFout(409, "geen-classificatiemodel", "Deze gemeente heeft nog geen classificatiemodel. Stel het in het beheerportaal in.");
   const steun = isOndersteunend(vraag.resultaat);

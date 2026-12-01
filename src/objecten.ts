@@ -13,12 +13,13 @@ import type {
   Versie,
   Weergave,
 } from "@digitaalgemeengoed/oa-contract";
-import { configUitSchema, modelnaam } from "@digitaalgemeengoed/oa-contract";
+import { aggregatieVan, configUitSchema, modelnaam, rolWaarden } from "@digitaalgemeengoed/oa-contract";
 import type { Client } from "./db.js";
 import type { Opslag } from "./opslag.js";
 import { ontsleutel, SleutelVernietigd, versleutel, type Sleutelbeheer } from "./sleutelbeheer.js";
 import { schemaBruikbaar, toets, type Toetsing } from "./validatie.js";
 import { geefStatusDoor, onthoudStatus, toetsNieuweStatus, toetsVergrendeling, verrijk } from "./classificatie.js";
+import { metErfenis, toetsVertrouwelijkheid, verhoogVertrouwelijkheid } from "./aggregaties.js";
 
 export class PlatformFout extends Error {
   constructor(
@@ -270,7 +271,7 @@ export async function leesObject(c: Client, id: string): Promise<ObjectMetStaat>
   const type = await leesObjecttype(c, o.objecttype_naam, o.objecttype_versie);
   // Een persoonlijk stuk heeft geen metadata: dan is er ook niets onvolledig.
   const t = o.aard === "persoonlijk" ? { ontbreekt: [] as string[] } : toets(`${type.naam}@${type.versie}`, type.schema, o.metadata);
-  return verrijk(c, {
+  const verrijkt = await verrijk(c, {
     identificatie: o.identificatie,
     aard: o.aard,
     gemeente: o.gemeente,
@@ -304,6 +305,8 @@ export async function leesObject(c: Client, id: string): Promise<ObjectMetStaat>
     volgnummer: Number(o.laatste_volgnummer),
     volledigheid: { volledig: t.ontbreekt.length === 0, ontbreekt: t.ontbreekt },
   }, o, type);
+  // Een aggregatie, of een stuk in een aggregatie: wat het erft (OA-ontwerp aggregaties).
+  return metErfenis(c, verrijkt, o, type);
 }
 
 
@@ -325,6 +328,10 @@ export async function maakObject(
   const type = await leesObjecttype(c, vraag.objecttype);
   const aard: Aard = vraag.aard ?? "zakelijk";
   const metadata = vraag.metadata ?? {};
+  // Een map, dossier of zaak: zakelijk en zonder eigen inhoud.
+  const aggregatie = aggregatieVan(type.schema);
+  if (aggregatie && aard === "persoonlijk") throw new PlatformFout(409, "aggregatie-zakelijk", "Een map, dossier of zaak is altijd zakelijk.");
+  if (aggregatie && vraag.inhoud) throw GEEN_INHOUD();
   if (aard === "persoonlijk") {
     if (Object.keys(metadata).length) throw GEEN_METADATA();
   } else {
@@ -346,9 +353,9 @@ export async function maakObject(
   });
   await c.query(
     `INSERT INTO objecten (identificatie, gemeente, objecttype_naam, objecttype_versie, metadata,
-                           laatste_volgnummer, aangemaakt, aangemaakt_door, versleuteld, sleutel_verpakt, aard)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-    [id, gemeente, type.naam, type.versie, metadata, g.volgnummer, g.tijdstip, actor.sub, verpakt !== null, verpakt, aard],
+                           laatste_volgnummer, aangemaakt, aangemaakt_door, versleuteld, sleutel_verpakt, aard, aggregatie)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [id, gemeente, type.naam, type.versie, metadata, g.volgnummer, g.tijdstip, actor.sub, verpakt !== null, verpakt, aard, aggregatie],
   );
   onthoudNieuweSleutel(id, null);
   if (aard === "zakelijk") await onthoudStatus(c, id, type, metadata, g.tijdstip);
@@ -382,6 +389,9 @@ export async function vergrendel(
 export const VERNIETIGD = () =>
   new PlatformFout(410, "vernietigd", "Dit stuk is vernietigd of overgebracht; van het stuk is alleen de identificatie over.");
 
+const GEEN_INHOUD = () =>
+  new PlatformFout(409, "aggregatie-geen-inhoud", "Een map, dossier of zaak heeft geen eigen inhoud; de stukken erin hebben die.");
+
 const GEEN_METADATA = () =>
   new PlatformFout(409, "persoonlijk-geen-metadata", "Een persoonlijk stuk heeft geen metadata. Maak het eerst zakelijk.");
 
@@ -411,6 +421,12 @@ export async function legMetadataVast(
   const huidig = await leesObject(c, id);
   const type = await leesObjecttype(c, huidig.objecttype.naam, huidig.objecttype.versie);
   weigerOngeldig(toets(`${type.naam}@${type.versie}`, type.schema, metadata));
+  // In een aggregatie: niet minder vertrouwelijk dan de aggregatie.
+  await toetsVertrouwelijkheid(c, huidig, type, metadata);
+  // Een aggregatie afsluiten: dan gaat de bewaartermijn van alles erin in, dus eerst classificeren.
+  if (huidig.aggregatie && rolWaarden(type.schema, metadata).status === "afgesloten" && huidig.status !== "afgesloten" && !huidig.classificatie) {
+    throw new PlatformFout(409, "status-vraagt-classificatie", "Classificeer eerst: bij afsluiten gaat de bewaartermijn in van alles erin.", [{ veld: "classificatie", melding: "Classificeer eerst." }]);
+  }
 
   const gewijzigd = Object.keys({ ...huidig.metadata, ...metadata }).filter(
     (k) => JSON.stringify(huidig.metadata[k]) !== JSON.stringify(metadata[k]),
@@ -428,6 +444,11 @@ export async function legMetadataVast(
   await onthoudStatus(c, id, type, metadata, g.tijdstip);
   await zetInOutbox(c, gemeente, g.volgnummer, "zoekindex");
   if (plan) await geefStatusDoor(c, gemeente, actor, id, plan);
+  if (huidig.aggregatie) {
+    // De stukken erin: ten minste zo vertrouwelijk; en afsluiten zet hun bewaartermijn (ook in de opslag).
+    await verhoogVertrouwelijkheid(c, gemeente, actor, id);
+    await zetInOutbox(c, gemeente, g.volgnummer, "opslagbescherming");
+  }
   const uit = await leesObject(c, id);
   return plan ? { ...uit, doorgegeven: { status: plan.status, aantal: plan.stukken.length, rol: plan.rol, waarde: plan.waarde } } : uit;
 }
@@ -467,6 +488,7 @@ export async function voegVersieToe(
   const staat = await vergrendel(c, id, verwachteVolgnummer);
   const omgeving = schoonOmgeving(opties.omgeving);
   if (staat.onleesbaar) throw ONLEESBAAR();
+  if ((await c.query("SELECT 1 FROM objecten WHERE identificatie = $1 AND aggregatie IS NOT NULL", [id])).rowCount) throw GEEN_INHOUD();
   const data = decodeer(inhoud, m.maxBytes);
   const sha256 = createHash("sha256").update(data).digest("hex");
   if (weergave && weergave.formaat === inhoud.formaat) {

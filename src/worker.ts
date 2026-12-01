@@ -4,6 +4,7 @@ import { rolWaarden, type Actor } from "@digitaalgemeengoed/oa-contract";
 import { datasleutel, legGebeurtenisVast, leesInhoud, leesObject, leesWeergave, zetLogSleutelbeheer, type Middelen } from "./objecten.js";
 import type { Ruimte } from "./opslag.js";
 import { leesInstellingen } from "./vernietigen.js";
+import { nakomelingen } from "./aggregaties.js";
 import { alsPagina, eersteKop, GeenOmzetter, metEigenschappen, OM_TE_ZETTEN, PDFA_PROFIEL, type Omzetter } from "./omzetter.js";
 import { versleutel } from "./sleutelbeheer.js";
 import { tekstUit, type Zoekindex } from "./zoekindex.js";
@@ -147,14 +148,22 @@ export function maakVerwerkers(pool: pg.Pool, m: Middelen, zoekindex: Zoekindex,
         await c.query("SET LOCAL ROLE oa_app").catch(() => undefined);
         await c.query("SELECT set_config('oa.gemeente', $1, true)", [gemeente]);
         const inst = await leesInstellingen(c, gemeente);
-        const o = await leesObject(c, id).catch(() => null);
-        const sleutels = (await c.query("SELECT opslagsleutel FROM versies WHERE object = $1 AND ruimte = 'zakelijk' AND opslagsleutel <> '' UNION SELECT opslagsleutel FROM weergaven WHERE object = $1 AND ruimte = 'zakelijk'", [id])).rows.map((x) => x.opslagsleutel as string);
+        // Bij een aggregatie (map, dossier, zaak): ook alles erin, want dat erft de bewaartermijn en de legal hold.
+        const werk: { o: Awaited<ReturnType<typeof leesObject>> | null; sleutels: string[] }[] = [];
+        for (const x of [id, ...(await nakomelingen(c, id))]) {
+          const o = await leesObject(c, x).catch(() => null);
+          const sleutels = (await c.query("SELECT opslagsleutel FROM versies WHERE object = $1 AND ruimte = 'zakelijk' AND opslagsleutel <> '' UNION SELECT opslagsleutel FROM weergaven WHERE object = $1 AND ruimte = 'zakelijk'", [x])).rows.map((r) => r.opslagsleutel as string);
+          werk.push({ o, sleutels });
+        }
         await c.query("COMMIT");
-        if (!inst.bewaartermijnInOpslag || !o || o.aard === "persoonlijk" || o.vernietigd) return;
-        const tot = o.bewaren?.waardering === "vernietigen" && o.bewaren.archiefactiedatum ? new Date(`${o.bewaren.archiefactiedatum}T23:59:59Z`) : null;
-        for (const s of sleutels) {
-          await m.opslag.zetLegalHold(gemeente, s, !!o.legalHold);
-          if (tot) await m.opslag.zetBewaartermijn(gemeente, s, tot);
+        if (!inst.bewaartermijnInOpslag) return;
+        for (const { o, sleutels } of werk) {
+          if (!o || o.aard === "persoonlijk" || o.vernietigd) continue;
+          const tot = o.bewaren?.waardering === "vernietigen" && o.bewaren.archiefactiedatum ? new Date(`${o.bewaren.archiefactiedatum}T23:59:59Z`) : null;
+          for (const s of sleutels) {
+            await m.opslag.zetLegalHold(gemeente, s, !!o.legalHold);
+            if (tot) await m.opslag.zetBewaartermijn(gemeente, s, tot);
+          }
         }
       } catch (e) {
         await c.query("ROLLBACK").catch(() => undefined);

@@ -1,5 +1,13 @@
 # Wijzigingen
 
+## 0.22.0 — 2026-12-01
+
+- **Aggregaties** (migratie 015): map, dossier en zaak als object zonder inhoud (gedeelde standaardtypen), en een object erin via `POST /objecten/:id/onderdeel-van` (met gebeurtenis; geen kringen, geen persoonlijke stukken). `GET /objecten/:id/onderdelen`.
+- **Erven bij het lezen:** classificatie en bewaartermijn van de dichtstbijzijnde geclassificeerde aggregatie (afwijken alleen met `afwijkingReden`; `POST /objecten/:id/classificatie/volgen`), legal hold, en de minimale vertrouwelijkheid (bij erbij voegen of een strengere aggregatie wordt het stuk verhoogd, met een gebeurtenis; lager zetten wordt geweigerd). Voorstellen voor informatiecategorie, taak, zaak en dossier.
+- De bewaartermijn van een aggregatie en wat erin zit gaat in bij afsluiten (status afgesloten); afsluiten vraagt eerst een classificatie. `opslagbescherming` zet bewaartermijn en legal hold ook bij alles in een aggregatie.
+- Vernietigingslijsten: een stuk in een aggregatie gaat mee met de aggregatie; een aggregatie is pas kandidaat als alles erin mag. Een legal hold op een aggregatie blokkeert ook onleesbaar maken en PII vernietigen van de stukken erin.
+- oa-contract 0.16.2. Ontwerp: `oa-uitrol/docs/ontwerp/aggregaties.md`.
+
 ## 0.21.0 — 2026-12-01
 
 - **Vernietigen** (migratie 014). Een persoonlijk stuk of één versie ervan vernietigt de maker zelf; een zakelijk stuk alleen via een vernietigings- of overbrengingslijst, na de bewaartermijn, goedgekeurd door een ander (vier ogen). Inhoud en alle versies gaan uit de opslag (taak `opruimen`), de sleutel wordt vernietigd, metadata en titel verdwijnen; de identificatie, de classificatie en het merkteken `vernietigd` blijven.
