@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import Ajv2020Module from "ajv/dist/2020.js";
 import type { ErrorObject, ValidateFunction } from "ajv";
 import { ontbrekendeVelden } from "@digitaalgemeengoed/oa-contract";
@@ -25,6 +26,9 @@ const cache = new Map<string, { volledig: ValidateFunction; gedeeltelijk: Valida
  * kloppen.
  */
 export function toets(sleutel: string, schema: Record<string, unknown>, metadata: unknown): Toetsing {
+  // Versienummers gelden per gemeente: twee gemeenten kunnen elk een "document@2" hebben met andere
+  // velden. Daarom hoort het schema zelf in de sleutel (één platform bedient alle gemeenten).
+  sleutel = `${sleutel}#${createHash("sha256").update(JSON.stringify(schema)).digest("base64url").slice(0, 22)}`;
   let v = cache.get(sleutel);
   if (!v) {
     const { required: _verplicht, ...zonderVerplicht } = schema as { required?: string[] };

@@ -11,12 +11,13 @@ const VERSIE = (() => {
   }
 })();
 import type { Actor, AnonimiseringsMeting, Inhoud, PiiInvoer, Zoekantwoord, Zoekresultaat } from "@digitaalgemeengoed/oa-contract";
-import { INHOUD_SCHEMA, METADATAMODELLEN, MODELNAAM_MAX, SIGNAALWOORDEN, ROLLEN, WAARDELIJSTEN, actieveVelden, controleerConfig, rolWaarden, schemaUitConfig, type MetadatamodelConfig } from "@digitaalgemeengoed/oa-contract";
+import { INHOUD_SCHEMA, STANDAARD_BEWAARINSTELLINGEN, METADATAMODELLEN, MODELNAAM_MAX, SIGNAALWOORDEN, ROLLEN, WAARDELIJSTEN, actieveVelden, controleerConfig, rolWaarden, schemaUitConfig, type MetadatamodelConfig } from "@digitaalgemeengoed/oa-contract";
 import { huidigePool, inGemeente } from "./db.js";
 import { ZoekenUit, type Zoekindex } from "./zoekindex.js";
 import {
   PlatformFout,
   leesGebeurtenissen,
+  zetLogSleutelbeheer,
   leesInhoud,
   leesWeergave,
   leesObject,
@@ -52,6 +53,20 @@ import {
   zaakClassificatie,
 } from "./classificatie.js";
 import { CLASSIFICATIEMODELNAAM_MAX, controleerClassificatiemodel, resultatenInGebruik, standaardClassificatiemodel, type ClassificatiemodelConfig } from "@digitaalgemeengoed/oa-contract";
+import {
+  beoordeelLijst,
+  kandidaten,
+  leesInstellingen,
+  leesLijst,
+  leesLijsten,
+  maakLijst,
+  toetsBescherming,
+  vernietigPersoonlijk,
+  vernietigVersie,
+  voerLijstUit,
+  zetInstellingen,
+  zetLegalHold,
+} from "./vernietigen.js";
 import { bevestigPii, leesPiiRegister, onthulPii, registreerPii, terugzettenPii, toetsVersieMetPii, vernietigPii, vervallenPii, wijzigCategoriePii, zetVersieTerug } from "./piiregister.js";
 
 interface Context {
@@ -70,6 +85,7 @@ const OMGEVING_SCHEMA = { type: "object", maxProperties: 5 } as const;
 
 export function bouwServer(opties: { middelen: Middelen; zoekindex: Zoekindex; dienstsleutel: string; log?: boolean }): FastifyInstance {
   const m = opties.middelen;
+  zetLogSleutelbeheer(m.sleutelbeheer);
   const app = Fastify({ logger: opties.log ?? true, bodyLimit: Math.ceil(m.maxBytes * 2.8) + 65536 });
   const sleutel = Buffer.from(opties.dienstsleutel);
 
@@ -881,6 +897,7 @@ export function bouwServer(opties: { middelen: Middelen; zoekindex: Zoekindex; d
       const { gemeente, actor } = context(req);
       return inGemeente(gemeente, async (c) => {
         await toetsToegang(c, req.params.id, actor);
+        await toetsBescherming(c, req.params.id, "pii");
         return vernietigPii(c, m, gemeente, actor, req.params.id, req.body.categorie, req.body.reden, req.body.originelen);
       });
     },
@@ -893,8 +910,136 @@ export function bouwServer(opties: { middelen: Middelen; zoekindex: Zoekindex; d
       const { gemeente, actor } = context(req);
       return inGemeente(gemeente, async (c) => {
         await toetsToegang(c, req.params.id, actor);
+        // Sleutelvernietiging omzeilt anders de bewaartermijn en legal hold in de opslag.
+        await toetsBescherming(c, req.params.id, "onleesbaar");
         return maakOnleesbaar(c, m, gemeente, actor, req.params.id, req.body.reden);
       });
+    },
+  );
+
+  // --- Vernietigen, legal hold, vernietigingslijsten (OA-ontwerp vernietigen) ---
+
+  // Een persoonlijk stuk, door de maker: alles weg, behalve de identificatie en de markering.
+  app.post<{ Params: { id: string } }>("/objecten/:id/vernietigen", async (req) => {
+    const { gemeente, actor } = context(req);
+    return inGemeente(gemeente, async (c) => {
+      await toetsToegang(c, req.params.id, actor);
+      return vernietigPersoonlijk(c, m, gemeente, actor, req.params.id);
+    });
+  });
+
+  app.post<{ Params: { id: string; nummer: string } }>("/objecten/:id/versies/:nummer/vernietigen", async (req) => {
+    const { gemeente, actor } = context(req);
+    return inGemeente(gemeente, async (c) => {
+      await toetsToegang(c, req.params.id, actor);
+      return vernietigVersie(c, m, gemeente, actor, req.params.id, Number(req.params.nummer));
+    });
+  });
+
+  app.post<{ Params: { id: string }; Body: { aan: boolean; reden: string } }>(
+    "/objecten/:id/legal-hold",
+    { schema: { body: { type: "object", required: ["aan", "reden"], additionalProperties: false, properties: { aan: { type: "boolean" }, reden: { type: "string", minLength: 10, maxLength: 1000 } } } } },
+    async (req) => {
+      const { gemeente, actor } = context(req);
+      return inGemeente(gemeente, async (c) => {
+        await toetsToegang(c, req.params.id, actor);
+        return zetLegalHold(c, gemeente, actor, req.params.id, req.body.aan, req.body.reden);
+      });
+    },
+  );
+
+  app.get("/gemeente/instellingen", async (req) => {
+    const { gemeente } = context(req);
+    return inGemeente(gemeente, (c) => leesInstellingen(c, gemeente));
+  });
+
+  app.put<{ Body: Record<string, boolean> }>(
+    "/gemeente/instellingen",
+    {
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          properties: Object.fromEntries(Object.keys(STANDAARD_BEWAARINSTELLINGEN).map((k) => [k, { type: "boolean" }])),
+        },
+      },
+    },
+    async (req) => {
+      const { gemeente, actor } = context(req);
+      return inGemeente(gemeente, (c) => zetInstellingen(c, gemeente, actor, req.body));
+    },
+  );
+
+  app.get<{ Querystring: { soort?: "vernietiging" | "overbrenging" } }>(
+    "/vernietiging/kandidaten",
+    { schema: { querystring: { type: "object", properties: { soort: { enum: ["vernietiging", "overbrenging"] } } } } },
+    async (req) => {
+      const { gemeente, actor } = context(req);
+      return inGemeente(gemeente, async (c) => ({ kandidaten: await kandidaten(c, actor, req.query.soort ?? "vernietiging") }));
+    },
+  );
+
+  app.get("/vernietigingslijsten", async (req) => {
+    const { gemeente, actor } = context(req);
+    return inGemeente(gemeente, async (c) => ({ lijsten: await leesLijsten(c, actor) }));
+  });
+
+  app.post<{ Body: { soort: "vernietiging" | "overbrenging"; objecten: string[]; toelichting?: string } }>(
+    "/vernietigingslijsten",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["soort", "objecten"],
+          additionalProperties: false,
+          properties: {
+            soort: { enum: ["vernietiging", "overbrenging"] },
+            objecten: { type: "array", minItems: 1, maxItems: 2000, items: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" } },
+            toelichting: { type: "string", maxLength: 2000 },
+          },
+        },
+      },
+    },
+    async (req, antwoord) => {
+      const { gemeente, actor } = context(req);
+      const l = await inGemeente(gemeente, (c) => maakLijst(c, gemeente, actor, req.body));
+      return antwoord.status(201).send(l);
+    },
+  );
+
+  app.get<{ Params: { id: string } }>("/vernietigingslijsten/:id", async (req) => {
+    const { gemeente, actor } = context(req);
+    if (!actor.beheerder) throw new PlatformFout(403, "geen-beheerder", "Dit is voorbehouden aan informatiebeheer (rol beheerder).");
+    return inGemeente(gemeente, (c) => leesLijst(c, req.params.id));
+  });
+
+  app.post<{ Params: { id: string }; Body: { besluit: "goedkeuren" | "afwijzen"; toelichting?: string } }>(
+    "/vernietigingslijsten/:id/beoordeling",
+    {
+      schema: {
+        body: { type: "object", required: ["besluit"], additionalProperties: false, properties: { besluit: { enum: ["goedkeuren", "afwijzen"] }, toelichting: { type: "string", maxLength: 2000 } } },
+      },
+    },
+    async (req) => {
+      const { gemeente, actor } = context(req);
+      return inGemeente(gemeente, (c) => beoordeelLijst(c, gemeente, actor, req.params.id, req.body));
+    },
+  );
+
+  app.post<{ Params: { id: string }; Body: { archiefdienst?: string; kenmerk?: string } }>(
+    "/vernietigingslijsten/:id/uitvoeren",
+    {
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          properties: { archiefdienst: { type: "string", minLength: 2, maxLength: 200 }, kenmerk: { type: "string", minLength: 1, maxLength: 200 } },
+        },
+      },
+    },
+    async (req) => {
+      const { gemeente, actor } = context(req);
+      return inGemeente(gemeente, (c) => voerLijstUit(c, m, gemeente, actor, req.params.id, req.body ?? {}));
     },
   );
 

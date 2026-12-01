@@ -307,6 +307,7 @@ export async function legClassificatieVast(
   const g = await legGebeurtenisVast(c, gemeente, "classificatie.vastgelegd", id, actor, { ...classificatie });
   classificatie.op = g.tijdstip;
   await c.query("UPDATE objecten SET classificatie = $2, laatste_volgnummer = $3 WHERE identificatie = $1", [id, classificatie, g.volgnummer]);
+  await zetInOutbox(c, gemeente, g.volgnummer, "opslagbescherming");
   return leesObject(c, id);
 }
 

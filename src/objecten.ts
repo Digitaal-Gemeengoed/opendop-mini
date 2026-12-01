@@ -40,6 +40,45 @@ export interface ObjectMetStaat extends Informatieobject {
 // Gebeurtenissen
 // ---------------------------------------------------------------------------
 
+/**
+ * Vertrouwelijke gegevens in het logboek: de metadata en vrije tekst (reden,
+ * toelichting, attributen). Bij een object met een eigen sleutel staan ze
+ * versleuteld met die sleutel; wordt het object vernietigd, dan zijn ze met
+ * de sleutel weg, ook in back-ups. De rest (type, tijdstip, nummers) blijft
+ * leesbaar: het logboek blijft een sluitende reeks. Zelfde lijst als in de
+ * databasetrigger (migratie 014), die het afschermen toetst.
+ */
+export const VERTROUWELIJK = ["metadata", "doorgegeven", "reden", "toelichting", "attributen"] as const;
+
+/**
+ * Gebeurtenissen over het vernietigen of beschermen zelf: hun reden is de
+ * verantwoording en mag niet met de sleutel van het object verdwijnen.
+ */
+const REDEN_BLIJFT_LEESBAAR = new Set<string>(["object.onleesbaar-gemaakt", "pii.vernietigd", "legalhold.gezet", "legalhold.opgeheven"]);
+
+let logSleutelbeheer: Sleutelbeheer | null = null;
+/** Het sleutelbeheer voor het logboek (server en worker zetten het bij het starten). */
+export function zetLogSleutelbeheer(s: Sleutelbeheer | null): void {
+  logSleutelbeheer = s;
+}
+/** Een nieuw object: de sleutel bestaat al, de rij in objecten nog niet (de eerste gebeurtenis komt eerst). */
+const nieuweSleutels = new Map<string, string>();
+export function onthoudNieuweSleutel(id: string, verpakt: string | null): void {
+  if (verpakt) nieuweSleutels.set(id, verpakt);
+  else nieuweSleutels.delete(id);
+}
+
+async function sleutelVoorLogboek(c: Client, gemeente: string, objectId: string): Promise<Buffer | null> {
+  if (!logSleutelbeheer) return null;
+  let verpakt = nieuweSleutels.get(objectId) ?? null;
+  if (!verpakt) {
+    const r = await c.query("SELECT sleutel_verpakt FROM objecten WHERE identificatie = $1", [objectId]);
+    verpakt = r.rows[0]?.sleutel_verpakt ?? null;
+  }
+  if (!verpakt) return null;
+  return logSleutelbeheer.pakUit(gemeente, objectId, verpakt);
+}
+
 export async function legGebeurtenisVast(
   c: Client,
   gemeente: string,
@@ -48,10 +87,21 @@ export async function legGebeurtenisVast(
   actor: Actor,
   gegevens: Record<string, unknown>,
 ): Promise<{ volgnummer: number; tijdstip: string }> {
+  const id = randomUUID();
+  let opslaan = gegevens;
+  const geheim = Object.fromEntries(Object.entries(gegevens).filter(([k, v]) => (VERTROUWELIJK as readonly string[]).includes(k) && v !== undefined));
+  if (objectId && Object.keys(geheim).length && !REDEN_BLIJFT_LEESBAAR.has(type)) {
+    const dek = await sleutelVoorLogboek(c, gemeente, objectId);
+    if (dek) {
+      const open = Object.fromEntries(Object.entries(gegevens).filter(([k]) => !(k in geheim)));
+      const blob = versleutel(dek, Buffer.from(JSON.stringify(geheim)), `${objectId}/gebeurtenis/${id}`);
+      opslaan = { ...open, versleuteld: blob.toString("base64") };
+    }
+  }
   const r = await c.query(
     `INSERT INTO gebeurtenissen (id, type, gemeente, object_id, actor, gegevens)
      VALUES ($1, $2, $3, $4, $5, $6) RETURNING volgnummer, tijdstip`,
-    [randomUUID(), type, gemeente, objectId, actor, gegevens],
+    [id, type, gemeente, objectId, actor, opslaan],
   );
   return { volgnummer: Number(r.rows[0].volgnummer), tijdstip: r.rows[0].tijdstip.toISOString() };
 }
@@ -66,6 +116,19 @@ export async function leesGebeurtenissen(c: Client, objectId: string): Promise<G
        FROM gebeurtenissen WHERE object_id = $1 ORDER BY volgnummer`,
     [objectId],
   );
+  // Versleutelde gegevens ontsleutelen met de sleutel van het object; is die vernietigd, dan "onleesbaar".
+  let dek: Buffer | null | undefined;
+  for (const g of r.rows) {
+    if (typeof g.gegevens?.versleuteld !== "string") continue;
+    if (dek === undefined) dek = await sleutelVoorLogboek(c, g.gemeente, objectId).catch(() => null);
+    const { versleuteld, ...open } = g.gegevens;
+    try {
+      if (!dek) throw new Error("geen sleutel");
+      g.gegevens = { ...open, ...JSON.parse(ontsleutel(dek, Buffer.from(versleuteld, "base64"), `${objectId}/gebeurtenis/${g.id}`).toString("utf8")) };
+    } catch {
+      g.gegevens = { ...open, onleesbaar: true };
+    }
+  }
   return r.rows.map((g) => ({
     id: g.id,
     volgnummer: Number(g.volgnummer),
@@ -229,12 +292,15 @@ export async function leesObject(c: Client, id: string): Promise<ObjectMetStaat>
         ...(x.beperkt ? { beperkt: true } : {}),
         ...(x.omgeving ? { omgeving: x.omgeving } : {}),
         ...(x.gecontroleerd ? { integriteit: { gecontroleerd: x.gecontroleerd.toISOString(), resultaat: x.controle } } : {}),
+        ...(x.vernietigd ? { vernietigd: x.vernietigd.toISOString() } : {}),
       }),
     ),
     aangemaakt: o.aangemaakt.toISOString(),
     aangemaaktDoor: o.aangemaakt_door,
     versleuteld: o.versleuteld,
     onleesbaarGemaakt: o.onleesbaar_gemaakt ? o.onleesbaar_gemaakt.toISOString() : null,
+    vernietigd: o.vernietigd ? { op: o.vernietigd.toISOString(), ...(o.vernietiging ?? { soort: "persoonlijk" }) } : null,
+    legalHold: o.legal_hold ? { sinds: o.legal_hold.toISOString() } : null,
     volgnummer: Number(o.laatste_volgnummer),
     volledigheid: { volledig: t.ontbreekt.length === 0, ontbreekt: t.ontbreekt },
   }, o, type);
@@ -271,6 +337,7 @@ export async function maakObject(
   // De sleutel bestaat vóór de registratie; mislukt de transactie, dan blijft
   // hooguit een ongebruikte sleutel achter.
   const verpakt = m.sleutelbeheer ? await m.sleutelbeheer.maakObjectsleutel(gemeente, id) : null;
+  onthoudNieuweSleutel(id, verpakt);
   const g = await legGebeurtenisVast(c, gemeente, "object.aangemaakt", id, actor, {
     objecttype: { naam: type.naam, versie: type.versie },
     aard,
@@ -283,6 +350,7 @@ export async function maakObject(
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [id, gemeente, type.naam, type.versie, metadata, g.volgnummer, g.tijdstip, actor.sub, verpakt !== null, verpakt, aard],
   );
+  onthoudNieuweSleutel(id, null);
   if (aard === "zakelijk") await onthoudStatus(c, id, type, metadata, g.tijdstip);
   // Persoonlijke stukken gaan niet in de zoekindex.
   if (aard === "zakelijk") await zetInOutbox(c, gemeente, g.volgnummer, "zoekindex");
@@ -296,10 +364,11 @@ export async function vergrendel(
   verwacht?: number,
 ): Promise<{ versleuteld: boolean; verpakt: string | null; onleesbaar: boolean; aard: Aard }> {
   const r = await c.query(
-    "SELECT laatste_volgnummer, versleuteld, sleutel_verpakt, onleesbaar_gemaakt, aard FROM objecten WHERE identificatie = $1 FOR UPDATE",
+    "SELECT laatste_volgnummer, versleuteld, sleutel_verpakt, onleesbaar_gemaakt, aard, vernietigd FROM objecten WHERE identificatie = $1 FOR UPDATE",
     [id],
   );
   if (r.rowCount === 0) throw new PlatformFout(404, "object-onbekend", "Dit object bestaat niet.");
+  if (r.rows[0].vernietigd) throw VERNIETIGD();
   const huidig = Number(r.rows[0].laatste_volgnummer);
   if (verwacht !== undefined && verwacht !== huidig) {
     throw new PlatformFout(409, "object-gewijzigd", "Het object is intussen gewijzigd. Laad de nieuwste stand.", {
@@ -309,6 +378,9 @@ export async function vergrendel(
   }
   return { versleuteld: r.rows[0].versleuteld, verpakt: r.rows[0].sleutel_verpakt, onleesbaar: !!r.rows[0].onleesbaar_gemaakt, aard: r.rows[0].aard };
 }
+
+export const VERNIETIGD = () =>
+  new PlatformFout(410, "vernietigd", "Dit stuk is vernietigd of overgebracht; van het stuk is alleen de identificatie over.");
 
 const GEEN_METADATA = () =>
   new PlatformFout(409, "persoonlijk-geen-metadata", "Een persoonlijk stuk heeft geen metadata. Maak het eerst zakelijk.");
@@ -478,6 +550,8 @@ export async function voegVersieToe(
     await zetInOutbox(c, gemeente, g.volgnummer, "zoekindex");
     // Een duurzame weergave (PDF/A), zo vroeg mogelijk (Archiefregeling 2026, art. 2.9).
     await zetInOutbox(c, gemeente, g.volgnummer, "pdfa");
+    // Bewaartermijn en legal hold ook op de nieuwe objecten in de opslag.
+    await zetInOutbox(c, gemeente, g.volgnummer, "opslagbescherming");
   }
   return leesObject(c, id);
 }
@@ -558,6 +632,7 @@ export async function leesInhoud(
   );
   if (r.rowCount === 0) throw new PlatformFout(404, "versie-onbekend", "Deze versie bestaat niet.");
   const v = r.rows[0];
+  if (v.vernietigd) throw new PlatformFout(410, "versie-vernietigd", "Deze versie is vernietigd; er is niets meer van over dan het nummer.");
   if (v.onleesbaar_gemaakt) throw ONLEESBAAR();
   const opgeslagen = await m.opslag.lees(gemeente, v.opslagsleutel, v.ruimte);
   let data = opgeslagen;

@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import pg from "pg";
 import { rolWaarden, type Actor } from "@digitaalgemeengoed/oa-contract";
-import { datasleutel, legGebeurtenisVast, leesInhoud, leesWeergave, type Middelen } from "./objecten.js";
+import { datasleutel, legGebeurtenisVast, leesInhoud, leesObject, leesWeergave, zetLogSleutelbeheer, type Middelen } from "./objecten.js";
+import type { Ruimte } from "./opslag.js";
+import { leesInstellingen } from "./vernietigen.js";
 import { alsPagina, eersteKop, GeenOmzetter, metEigenschappen, OM_TE_ZETTEN, PDFA_PROFIEL, type Omzetter } from "./omzetter.js";
 import { versleutel } from "./sleutelbeheer.js";
 import { tekstUit, type Zoekindex } from "./zoekindex.js";
@@ -33,6 +35,7 @@ export type Taakverwerker = (taak: Taak) => Promise<void>;
  * leesbare tekst en hoort even goed beschermd te worden als de opslag.
  */
 export function maakVerwerkers(pool: pg.Pool, m: Middelen, zoekindex: Zoekindex, omzetter: Omzetter = new GeenOmzetter()): Record<string, Taakverwerker> {
+  zetLogSleutelbeheer(m.sleutelbeheer);
   return {
     /**
      * Taak "pdfa": een duurzame weergave in PDF/A-2b (met PDF/UA) van een
@@ -110,6 +113,56 @@ export function maakVerwerkers(pool: pg.Pool, m: Middelen, zoekindex: Zoekindex,
         nummer, formaat: "pdf", profiel: PDFA_PROFIEL, sha256: sha, grootte: pdf.length, ...(soort === "geanonimiseerd" ? { soort, volgnummer: wvolgnummer } : {}),
       });
     },
+    /**
+     * Taak "opruimen": na vernietigen (een stuk of een versie) de objecten uit
+     * de opslag halen. De inhoud is dan al onleesbaar (sleutel vernietigd) of
+     * de versie is uit de registratie; weigert de opslag (Object Lock), dan
+     * blijft een onleesbaar object achter tot de opslag het toelaat.
+     */
+    opruimen: async ({ gemeente, volgnummer }) => {
+      const g = await pool.query("SELECT gegevens FROM gebeurtenissen WHERE volgnummer = $1", [volgnummer]);
+      const sleutels = (g.rows[0]?.gegevens?.opslag ?? []) as { sleutel: string; ruimte: Ruimte }[];
+      for (const s of sleutels) {
+        try {
+          await m.opslag.verwijder(gemeente, s.sleutel, s.ruimte);
+        } catch (e) {
+          console.error(`opruimen: ${gemeente} ${s.sleutel}: ${(e as Error).message} (de inhoud is onleesbaar; opnieuw proberen kan later)`);
+        }
+      }
+    },
+    /**
+     * Taak "opslagbescherming": de bewaartermijn (bij waardering vernietigen,
+     * zodra de archiefactiedatum bekend is) en de legal hold ook in de opslag
+     * zetten (S3 Object Lock), als de gemeente dat wil. Een opslag zonder
+     * Object Lock (lokaal) doet niets.
+     */
+    opslagbescherming: async ({ gemeente, volgnummer }) => {
+      const g = await pool.query("SELECT object_id FROM gebeurtenissen WHERE volgnummer = $1", [volgnummer]);
+      const id: string | null = g.rows[0]?.object_id ?? null;
+      if (!id) return;
+      const c = await pool.connect();
+      try {
+        await c.query("BEGIN");
+        // Met de rechten en het gemeentefilter van de app (rijbeveiliging), zoals bij een vraag van buiten.
+        await c.query("SET LOCAL ROLE oa_app").catch(() => undefined);
+        await c.query("SELECT set_config('oa.gemeente', $1, true)", [gemeente]);
+        const inst = await leesInstellingen(c, gemeente);
+        const o = await leesObject(c, id).catch(() => null);
+        const sleutels = (await c.query("SELECT opslagsleutel FROM versies WHERE object = $1 AND ruimte = 'zakelijk' AND opslagsleutel <> '' UNION SELECT opslagsleutel FROM weergaven WHERE object = $1 AND ruimte = 'zakelijk'", [id])).rows.map((x) => x.opslagsleutel as string);
+        await c.query("COMMIT");
+        if (!inst.bewaartermijnInOpslag || !o || o.aard === "persoonlijk" || o.vernietigd) return;
+        const tot = o.bewaren?.waardering === "vernietigen" && o.bewaren.archiefactiedatum ? new Date(`${o.bewaren.archiefactiedatum}T23:59:59Z`) : null;
+        for (const s of sleutels) {
+          await m.opslag.zetLegalHold(gemeente, s, !!o.legalHold);
+          if (tot) await m.opslag.zetBewaartermijn(gemeente, s, tot);
+        }
+      } catch (e) {
+        await c.query("ROLLBACK").catch(() => undefined);
+        throw e;
+      } finally {
+        c.release();
+      }
+    },
     zoekindex: async ({ gemeente, volgnummer }) => {
       if (zoekindex.soort === "uit") return;
       const g = await pool.query("SELECT object_id FROM gebeurtenissen WHERE volgnummer = $1", [volgnummer]);
@@ -118,7 +171,7 @@ export function maakVerwerkers(pool: pg.Pool, m: Middelen, zoekindex: Zoekindex,
       const o = await pool.query("SELECT * FROM objecten WHERE identificatie = $1", [id]);
       const obj = o.rows[0];
       // Persoonlijke stukken horen niet in de zoekindex.
-      if (!obj || obj.onleesbaar_gemaakt || obj.aard === "persoonlijk") {
+      if (!obj || obj.onleesbaar_gemaakt || obj.vernietigd || obj.aard === "persoonlijk") {
         await zoekindex.verwijder(gemeente, id);
         return;
       }
@@ -203,7 +256,7 @@ export async function controleerIntegriteit(pool: pg.Pool, m: Middelen, opties: 
   const r = await pool.query(
     `SELECT v.object, v.nummer, v.gemeente FROM versies v JOIN objecten o ON o.identificatie = v.object
        LEFT JOIN LATERAL (SELECT max(tijdstip) AS t FROM integriteitscontroles i WHERE i.object = v.object AND i.nummer = v.nummer) ic ON true
-      WHERE o.onleesbaar_gemaakt IS NULL AND (ic.t IS NULL OR ic.t < now() - make_interval(days => $2))
+      WHERE o.onleesbaar_gemaakt IS NULL AND v.vernietigd IS NULL AND (ic.t IS NULL OR ic.t < now() - make_interval(days => $2))
         AND ($3::text IS NULL OR v.gemeente = $3)
       ORDER BY ic.t NULLS FIRST, v.vastgelegd LIMIT $1`,
     [opties.perRonde ?? 50, opties.dagen ?? 30, opties.gemeente ?? null],

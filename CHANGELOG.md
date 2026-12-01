@@ -1,5 +1,14 @@
 # Wijzigingen
 
+## 0.21.0 — 2026-12-01
+
+- **Vernietigen** (migratie 014). Een persoonlijk stuk of één versie ervan vernietigt de maker zelf; een zakelijk stuk alleen via een vernietigings- of overbrengingslijst, na de bewaartermijn, goedgekeurd door een ander (vier ogen). Inhoud en alle versies gaan uit de opslag (taak `opruimen`), de sleutel wordt vernietigd, metadata en titel verdwijnen; de identificatie, de classificatie en het merkteken `vernietigd` blijven.
+- **Logboek:** de vertrouwelijke velden van nieuwe gebeurtenissen (metadata, doorgegeven, reden, toelichting, attributen) zijn versleuteld met de sleutel van het object. Bij vernietiging worden ze afgeschermd; de trigger staat geen andere wijziging toe. De reden van onleesbaar maken, PII vernietigen en legal hold blijft leesbaar.
+- **Legal hold** (`POST /objecten/:id/legal-hold`, rol beheerder) en de toets op bewaartermijn en legal hold vóór onleesbaar maken, PII vernietigen en vernietigen. Bij een zakelijk stuk zet de taak `opslagbescherming` de bewaartermijn (Object Lock, GOVERNANCE) en een legal hold ook in S3.
+- Instellingen per gemeente: `GET`/`PUT /gemeente/instellingen`. Lijsten: `/vernietiging/kandidaten`, `/vernietigingslijsten` (opstellen, beoordelen, uitvoeren).
+- Opgelost: de cache van de metadatavalidatie hield geen rekening met verschillende schema's onder dezelfde naam in verschillende gemeenten (bijvoorbeeld `document@2`); een stuk kon zo tegen het schema van een andere gemeente worden gecontroleerd.
+- oa-contract 0.16.1. Ontwerp: `oa-uitrol/docs/ontwerp/vernietigen.md`.
+
 ## 0.20.1 — 2026-11-25
 
 - oa-contract 0.16.0.

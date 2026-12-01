@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, access } from "node:fs/promises";
+import { mkdir, readFile, writeFile, access, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
   S3Client,
@@ -7,6 +7,10 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   PutObjectLockConfigurationCommand,
+  ListObjectVersionsCommand,
+  DeleteObjectCommand,
+  PutObjectLegalHoldCommand,
+  PutObjectRetentionCommand,
 } from "@aws-sdk/client-s3";
 import { config } from "./config.js";
 
@@ -25,6 +29,15 @@ export interface Opslag {
   lees(gemeente: string, sleutel: string, ruimte?: Ruimte): Promise<Buffer>;
   /** Zorgt dat de opslag voor deze gemeente bestaat. */
   bereidVoor(gemeente: string, ruimte?: Ruimte): Promise<void>;
+  /**
+   * Verwijdert een object, met al zijn versies in de opslag. Faalt als de
+   * opslag het weigert (Object Lock: bewaartermijn of legal hold).
+   */
+  verwijder(gemeente: string, sleutel: string, ruimte?: Ruimte): Promise<void>;
+  /** Legal hold aan of uit (alleen een opslag met Object Lock; anders niets). */
+  zetLegalHold(gemeente: string, sleutel: string, aan: boolean): Promise<void>;
+  /** Bewaren tot (alleen een opslag met Object Lock; anders niets). Modus GOVERNANCE: herstelbaar bij een verkeerde classificatie. */
+  zetBewaartermijn(gemeente: string, sleutel: string, tot: Date): Promise<void>;
   readonly soort: string;
 }
 
@@ -59,6 +72,14 @@ export class LokaleOpslag implements Opslag {
   async lees(gemeente: string, sleutel: string, ruimte: Ruimte = "zakelijk"): Promise<Buffer> {
     return readFile(this.pad(gemeente, sleutel, ruimte));
   }
+
+  async verwijder(gemeente: string, sleutel: string, ruimte: Ruimte = "zakelijk"): Promise<void> {
+    await rm(this.pad(gemeente, sleutel, ruimte), { force: true });
+  }
+
+  // Lokaal: geen Object Lock.
+  async zetLegalHold(): Promise<void> {}
+  async zetBewaartermijn(): Promise<void> {}
 }
 
 /**
@@ -116,6 +137,30 @@ export class S3Opslag implements Opslag {
   async lees(gemeente: string, sleutel: string, ruimte: Ruimte = "zakelijk"): Promise<Buffer> {
     const r = await this.client.send(new GetObjectCommand({ Bucket: this.bucket(gemeente, ruimte), Key: sleutel }));
     return Buffer.from(await r.Body!.transformToByteArray());
+  }
+
+  async verwijder(gemeente: string, sleutel: string, ruimte: Ruimte = "zakelijk"): Promise<void> {
+    // Met versiebeheer is gewoon verwijderen alleen een verwijdermarkering: elke versie apart.
+    const Bucket = this.bucket(gemeente, ruimte);
+    const v = await this.client.send(new ListObjectVersionsCommand({ Bucket, Prefix: sleutel }));
+    const alle = [...(v.Versions ?? []), ...(v.DeleteMarkers ?? [])].filter((x) => x.Key === sleutel);
+    if (!alle.length) {
+      await this.client.send(new DeleteObjectCommand({ Bucket, Key: sleutel }));
+      return;
+    }
+    for (const x of alle) await this.client.send(new DeleteObjectCommand({ Bucket, Key: sleutel, VersionId: x.VersionId }));
+  }
+
+  async zetLegalHold(gemeente: string, sleutel: string, aan: boolean): Promise<void> {
+    await this.client.send(
+      new PutObjectLegalHoldCommand({ Bucket: this.bucket(gemeente), Key: sleutel, LegalHold: { Status: aan ? "ON" : "OFF" } }),
+    );
+  }
+
+  async zetBewaartermijn(gemeente: string, sleutel: string, tot: Date): Promise<void> {
+    await this.client.send(
+      new PutObjectRetentionCommand({ Bucket: this.bucket(gemeente), Key: sleutel, Retention: { Mode: "GOVERNANCE", RetainUntilDate: tot } }),
+    );
   }
 }
 
