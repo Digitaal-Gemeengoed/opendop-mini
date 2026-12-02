@@ -28,6 +28,12 @@ export interface Zoekindex {
   indexeer(gemeente: string, doc: IndexDocument): Promise<void>;
   verwijder(gemeente: string, identificatie: string): Promise<void>;
   zoek(gemeente: string, vraag: Zoekvraag): Promise<Treffer[]>;
+  /**
+   * Wat deze index van de gemeente uniek maakt (bij OpenSearch de uuid van de
+   * index). Verandert het, dan is de index opnieuw gemaakt of leeg: dan alles
+   * opnieuw indexeren.
+   */
+  kenmerk(gemeente: string): Promise<string>;
 }
 
 export class ZoekenUit extends Error {}
@@ -39,6 +45,9 @@ export class GeenZoekindex implements Zoekindex {
   async verwijder(): Promise<void> {}
   async zoek(): Promise<Treffer[]> {
     throw new ZoekenUit("Zoeken staat in deze omgeving uit.");
+  }
+  async kenmerk(): Promise<string> {
+    return "uit";
   }
 }
 
@@ -121,6 +130,24 @@ export class OpenSearchZoekindex implements Zoekindex {
     } catch (e) {
       if ((e as { meta?: { statusCode?: number } }).meta?.statusCode !== 404) throw e;
     }
+  }
+
+  async kenmerk(gemeente: string): Promise<string> {
+    let index = await this.zorgVoorIndex(gemeente);
+    let r;
+    try {
+      r = await this.client.indices.getSettings({ index });
+    } catch (e) {
+      // Intussen weggehaald (volume leeg, index verwijderd): opnieuw maken.
+      if ((e as { meta?: { statusCode?: number } }).meta?.statusCode !== 404) throw e;
+      this.bestaat.delete(index);
+      index = await this.zorgVoorIndex(gemeente);
+      r = await this.client.indices.getSettings({ index });
+    }
+    const instellingen = (r.body as Record<string, { settings?: { index?: { uuid?: string } } }>)[index];
+    const uuid = instellingen?.settings?.index?.uuid;
+    if (!uuid) throw new Error(`zoekindex ${index}: geen uuid`);
+    return uuid;
   }
 
   async zoek(gemeente: string, vraag: Zoekvraag): Promise<Treffer[]> {

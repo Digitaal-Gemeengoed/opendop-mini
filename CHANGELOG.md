@@ -1,5 +1,13 @@
 # Wijzigingen
 
+## 0.26.0 — 2026-12-02
+
+- De zoekindex vanzelf bijhouden (migratie 019). Het platform onthoudt per object welke stand in de index staat. De worker werkt op de achtergrond bij wat afwijkt: na het aanzetten alles wat er al was, daarna elke wijziging die de outbox miste.
+- Is de index nieuw of leeg (een ander kenmerk, de uuid van de index; bijvoorbeeld na een verloren volume), dan indexeert hij alles opnieuw.
+- Een stuk dat niet lukt, wordt een uur later opnieuw geprobeerd en houdt de rest niet tegen. De worker meldt de voortgang in zijn log.
+- Is de index even weg (of start hij nog), dan zoekt het platform in het register op naam en kenmerken, in plaats van een fout te geven.
+- Het indexeren vindt nu ook de gedeelde objecttypen (zoals bij PDF/A).
+
 ## 0.25.0 — 2026-12-02
 
 - Woo, fase 3 (OA-ontwerp woo). `/zoeken` combineert de zoekindex (inhoud) met het register: naam, kenmerken en identificatie, ook als de index uit staat (dan geen 503 meer). Erbij: de zoektaal, filters, facetten, sorteren, doel (een Woo-verzoek alleen zakelijk) en de stand bij de behandeling.

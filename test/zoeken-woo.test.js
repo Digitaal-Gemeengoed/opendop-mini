@@ -173,3 +173,13 @@ test("zoekslag vastleggen; in het logboek en in de inventarislijst", { skip: ove
   const inv = await vraag("GET", `/procedures/${P}/inventaris`);
   assert.ok(inv.body.includes("<h2>Zoekslagen</h2>"));
 });
+
+test("is de zoekindex even weg, dan zoekt het register (en zegt dat de inhoud niet doorzocht is)", { skip: overslaan }, async () => {
+  const kapot = { soort: "opensearch", async zoek() { throw new Error("connect ECONNREFUSED zoekindex:9200"); }, async indexeer() {}, async verwijder() {}, async kenmerk() { return "x"; } };
+  const a = bouwServer({ middelen, zoekindex: kapot, dienstsleutel: SLEUTEL, log: false });
+  const r = await a.inject({ method: "GET", url: "/zoeken?tekst=houtplein-zuid", headers: kop(CO) });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(r.json().inhoudDoorzocht, false);
+  assert.ok(r.json().resultaten.length > 0);
+  await a.close();
+});

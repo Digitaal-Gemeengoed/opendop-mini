@@ -45,12 +45,14 @@ export async function zoek(zoekindex: Zoekindex, gemeente: string, actor: Actor,
 
   // 1. De zoekindex: de inhoud.
   let treffers: Treffer[] = [];
-  const inhoudDoorzocht = !(zoekindex instanceof GeenZoekindex);
+  let inhoudDoorzocht = !(zoekindex instanceof GeenZoekindex);
   if (inhoudDoorzocht && delen.woorden.length) {
     try {
       treffers = await zoekindex.zoek(gemeente, { ...vraag, tekst: indexTekst(delen), aantal: 50 });
     } catch (e) {
-      if (!(e instanceof ZoekenUit)) throw e;
+      // De index start nog, of is even weg: dan zoekt het register op naam en kenmerken (en zegt dat).
+      inhoudDoorzocht = false;
+      if (!(e instanceof ZoekenUit)) console.error(`zoekindex ${gemeente}: ${(e as Error).message}; gezocht in het register`);
     }
   }
   const perIndex = new Map(treffers.map((t) => [t.identificatie, t]));
