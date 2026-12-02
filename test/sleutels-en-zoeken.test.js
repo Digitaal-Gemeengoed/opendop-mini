@@ -171,11 +171,12 @@ test("een niet-versleuteld object kan niet onleesbaar worden gemaakt", { skip: o
   await zonder.close();
 });
 
-test("zoeken zonder index zegt dat het uit staat", { skip: overslaan }, async () => {
+test("zoeken zonder index zoekt in het register op naam en kenmerken (niet in de inhoud)", { skip: overslaan }, async () => {
   const uit = bouwServer({ middelen, zoekindex: new GeenZoekindex(), dienstsleutel: SLEUTEL, log: false });
   const r = await uit.inject({ method: "GET", url: "/zoeken?tekst=zeeweg", headers: kop() });
-  assert.equal(r.statusCode, 503);
-  assert.equal(r.json().fout, "zoeken-uit");
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(r.json().inhoudDoorzocht, false);
+  assert.ok(r.json().resultaten.every((x) => x.gevondenIn === "kenmerken"));
   await uit.close();
 });
 

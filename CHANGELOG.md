@@ -1,5 +1,15 @@
 # Wijzigingen
 
+## 0.25.0 — 2026-12-02
+
+- Woo, fase 3 (OA-ontwerp woo). `/zoeken` combineert de zoekindex (inhoud) met het register: naam, kenmerken en identificatie, ook als de index uit staat (dan geen 503 meer). Erbij: de zoektaal, filters, facetten, sorteren, doel (een Woo-verzoek alleen zakelijk) en de stand bij de behandeling.
+- Migratie 018: `woo_verwijzingen` en `woo_zoekslagen`.
+  - Een stuk van elders opnemen in een Woo-dossier, met een vaste versie; het stuk blijft waar het is.
+  - Toestemming van de eigenaar: een taak, en alleen de eigenaar beslist. Bij bezwaar neemt de behandelaar het stuk toch op, met een reden.
+  - Intrekken, en zoekslagen (in het logboek en in de inventarislijst).
+- Een stuk in een lopend Woo-verzoek wordt niet vernietigd, onleesbaar gemaakt of op een vernietigingslijst gezet.
+- Bijwerken: migratie 018 gaat vanzelf (VPS 2).
+
 ## 0.24.0 — 2026-12-02
 
 - Woo, fase 2 (OA-ontwerp woo). Migratie 017: `woo_stukken`, de beoordeling per stuk in een behandeling.

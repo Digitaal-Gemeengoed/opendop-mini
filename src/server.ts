@@ -10,7 +10,7 @@ const VERSIE = (() => {
     return "onbekend";
   }
 })();
-import type { Actor, AnonimiseringsMeting, Inhoud, PiiInvoer, Zoekantwoord, Zoekresultaat } from "@digitaalgemeengoed/oa-contract";
+import type { Actor, AnonimiseringsMeting, Inhoud, PiiInvoer, Zoekantwoord, Zoekvraag } from "@digitaalgemeengoed/oa-contract";
 import { INHOUD_SCHEMA, STANDAARD_BEWAARINSTELLINGEN, METADATAMODELLEN, MODELNAAM_MAX, SIGNAALWOORDEN, ROLLEN, WAARDELIJSTEN, actieveVelden, controleerConfig, rolWaarden, schemaUitConfig, type MetadatamodelConfig } from "@digitaalgemeengoed/oa-contract";
 import { huidigePool, inGemeente } from "./db.js";
 import { ZoekenUit, type Zoekindex } from "./zoekindex.js";
@@ -39,6 +39,7 @@ import {
 import { meetKwaliteit } from "./kwaliteit.js";
 import { onderdelen, volgClassificatie, zetOnderdeelVan } from "./aggregaties.js";
 import { openbaarmakingRoutes } from "./openbaarmaking.js";
+import { zoek } from "./zoeken.js";
 import { merkOp, procedureRoutes } from "./procedures.js";
 import {
   SELECTIELIJSTEN,
@@ -1116,7 +1117,7 @@ export function bouwServer(opties: { middelen: Middelen; zoekindex: Zoekindex; d
 
   // --- Zoeken (OA-ADR-007) ----------------------------------------------------
 
-  app.get<{ Querystring: { tekst: string; informatiecategorie?: string; vertrouwelijkheid?: string; objecttype?: string; aantal?: number } }>(
+  app.get<{ Querystring: Zoekvraag }>(
     "/zoeken",
     {
       schema: {
@@ -1124,65 +1125,24 @@ export function bouwServer(opties: { middelen: Middelen; zoekindex: Zoekindex; d
           type: "object",
           required: ["tekst"],
           properties: {
-            tekst: { type: "string", minLength: 2, maxLength: 200 },
+            tekst: { type: "string", minLength: 2, maxLength: 300 },
             informatiecategorie: { type: "string", maxLength: 100 },
             vertrouwelijkheid: { type: "string", maxLength: 40 },
             objecttype: { type: "string", maxLength: 60 },
-            aantal: { type: "integer", minimum: 1, maximum: 50 },
+            aantal: { type: "integer", minimum: 1, maximum: 100 },
+            doel: { enum: ["bewerken", "woo"] },
+            procedure: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" },
+            formaat: { type: "string", maxLength: 30 },
+            classificatie: { type: "string", maxLength: 60 },
+            bescherming: { enum: ["legal-hold", "bewaartermijn", "woo", "versleuteld"] },
+            sorteren: { enum: ["relevantie", "gewijzigd", "naam"] },
           },
         },
       },
     },
     async (req): Promise<Zoekantwoord> => {
-      const { gemeente } = context(req);
-      const vraag = req.query;
-      const treffers = await opties.zoekindex.zoek(gemeente, vraag);
-      if (treffers.length === 0) return { resultaten: [], nietBevestigd: 0 };
-      // De index is nooit de bron van waarheid: elk resultaat wordt in het
-      // register bevestigd, met Row Level Security, en de metadata komt
-      // uit het register. Filters worden opnieuw op het register toegepast.
-      const rijen = await inGemeente(gemeente, async (c) =>
-        (
-          await c.query(
-            `SELECT o.identificatie, o.objecttype_naam, o.objecttype_versie, o.metadata,
-                    (SELECT max(nummer) FROM versies v WHERE v.object = o.identificatie) AS versie
-               FROM objecten o
-              WHERE o.identificatie = ANY($1::uuid[]) AND o.onleesbaar_gemaakt IS NULL AND o.aard = 'zakelijk'`,
-            [treffers.map((t) => t.identificatie)],
-          )
-        ).rows,
-      );
-      const perId = new Map(rijen.map((r) => [r.identificatie as string, r]));
-      // De schema's van de objecttypen van de resultaten: daarin staat welk veld welke rol heeft.
-      const schemas = new Map<string, unknown>();
-      await inGemeente(gemeente, async (c) => {
-        for (const r of rijen) {
-          const k = `${r.objecttype_naam}@${r.objecttype_versie}`;
-          if (schemas.has(k)) continue;
-          const t = await c.query("SELECT schema FROM objecttypen WHERE naam = $1 AND versie = $2", [r.objecttype_naam, r.objecttype_versie]);
-          schemas.set(k, t.rows[0]?.schema);
-        }
-      });
-      const resultaten: Zoekresultaat[] = [];
-      for (const t of treffers) {
-        const r = perId.get(t.identificatie);
-        if (!r) continue;
-        const md = r.metadata as Record<string, unknown>;
-        const kern = rolWaarden(schemas.get(`${r.objecttype_naam}@${r.objecttype_versie}`), md);
-        if (vraag.informatiecategorie && kern.informatiecategorie !== vraag.informatiecategorie) continue;
-        if (vraag.vertrouwelijkheid && kern.vertrouwelijkheid !== vraag.vertrouwelijkheid) continue;
-        if (vraag.objecttype && r.objecttype_naam !== vraag.objecttype) continue;
-        resultaten.push({
-          identificatie: t.identificatie,
-          objecttype: { naam: r.objecttype_naam, versie: r.objecttype_versie },
-          metadata: md,
-          kern,
-          versie: r.versie,
-          fragmenten: t.fragmenten,
-          score: t.score,
-        });
-      }
-      return { resultaten, nietBevestigd: treffers.length - resultaten.length };
+      const { gemeente, actor } = context(req);
+      return zoek(opties.zoekindex, gemeente, actor, req.query);
     },
   );
 

@@ -38,6 +38,7 @@ import {
 } from "@digitaalgemeengoed/oa-contract";
 import { inGemeente } from "./db.js";
 import { PlatformFout, toetsToegang } from "./objecten.js";
+import { naToestemming } from "./openbaarmaking.js";
 
 type Context = { gemeente: string; actor: Actor };
 
@@ -413,6 +414,10 @@ export async function handelTaakAf(c: Client, gemeente: string, actor: Actor, id
   if (!mag) throw new PlatformFout(403, "niet-jouw-taak", "Deze taak staat niet op jouw naam of die van je werkgroep.");
   if (["afgerond", "geweigerd", "vervallen"].includes(t.status) && status !== "open") throw new PlatformFout(409, "taak-klaar", "Deze taak is al afgehandeld.");
   if (status === "geweigerd" && !uitkomst?.trim()) throw new PlatformFout(400, "reden-nodig", "Zeg waarom je de taak weigert.");
+  // Toestemming geeft (of weigert) alleen de eigenaar zelf; wie de behandeling voert, kan het stuk wel toch opnemen.
+  if (t.soort === "toestemming" && t.aan_soort === "medewerker" && (status === "afgerond" || status === "geweigerd") && t.aan !== actor.sub) {
+    throw new PlatformFout(403, "alleen-eigenaar", "Toestemming geeft de eigenaar van het stuk zelf. Neem het stuk zo nodig toch op, met een reden.");
+  }
   const klaar = ["afgerond", "geweigerd", "vervallen"].includes(status);
   await c.query("UPDATE taken SET status = $2, uitkomst = COALESCE($3, uitkomst), afgehandeld = $4, afgehandeld_door = $5 WHERE id = $1", [
     id,
@@ -422,6 +427,7 @@ export async function handelTaakAf(c: Client, gemeente: string, actor: Actor, id
     klaar ? persoon(actor) : null,
   ]);
   if (t.procedure) await log(c, gemeente, t.procedure, actor, "taak", `Taak "${t.titel}": ${status}${uitkomst?.trim() ? ` (${uitkomst.trim()})` : ""}.`);
+  if (t.soort === "toestemming") await naToestemming(c, gemeente, actor, id, status, uitkomst);
   const n = await c.query(`${TAAK_SQL} WHERE t.id = $1`, [id]);
   return naarTaak(n.rows[0]);
 }

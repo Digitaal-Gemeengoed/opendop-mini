@@ -21,6 +21,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { nakomelingen } from "./aggregaties.js";
+import { inLopendWooVerzoek } from "./openbaarmaking.js";
 import {
   STANDAARD_BEWAARINSTELLINGEN,
   rolWaarden,
@@ -133,6 +134,11 @@ export async function toetsBescherming(c: Client, id: string, wat: "onleesbaar" 
   const r = await c.query("SELECT aard, legal_hold FROM objecten WHERE identificatie = $1", [id]);
   if (!r.rowCount) throw new PlatformFout(404, "object-onbekend", "Dit object bestaat niet.");
   if (r.rows[0].legal_hold) throw LEGAL_HOLD();
+  // Een lopend Woo-verzoek zet de stukken vast (OA-ontwerp woo, fase 3).
+  if (wat !== "pii") {
+    const woo = await inLopendWooVerzoek(c, id);
+    if (woo) throw new PlatformFout(409, "woo-verzoek", `Dit stuk valt onder het lopende Woo-verzoek ${woo}: het blijft bewaard tot het verzoek is afgerond.`);
+  }
   // Ook een legal hold op de map, het dossier of de zaak waar het stuk in zit.
   const o = await leesObject(c, id);
   if (o.legalHold) throw LEGAL_HOLD();
@@ -289,6 +295,7 @@ export async function kandidaten(c: Client, actor: Actor, soort: Soort): Promise
 async function regelVoor(c: Client, id: string, soort: Soort): Promise<Vernietigingsregel | null> {
   const o = await leesObject(c, id);
   if (o.aard === "persoonlijk" || o.vernietigd || o.legalHold || !o.bewaren) return null;
+  if (await inLopendWooVerzoek(c, id)) return null;
   const b = o.bewaren;
   if (soort === "vernietiging" && !(b.waardering === "vernietigen" && b.archiefactiedatum && b.archiefactiedatum <= vandaag())) return null;
   if (soort === "overbrenging" && b.waardering !== "blijvend-bewaren") return null;
