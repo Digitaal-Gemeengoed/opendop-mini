@@ -38,6 +38,7 @@ import {
 } from "./objecten.js";
 import { meetKwaliteit } from "./kwaliteit.js";
 import { onderdelen, volgClassificatie, zetOnderdeelVan } from "./aggregaties.js";
+import { openbaarmakingRoutes } from "./openbaarmaking.js";
 import { merkOp, procedureRoutes } from "./procedures.js";
 import {
   SELECTIELIJSTEN,
@@ -967,6 +968,7 @@ export function bouwServer(opties: { middelen: Middelen; zoekindex: Zoekindex; d
 
   // --- Procedures (Woo-verzoek), taken en werkgroepen (OA-ontwerp woo) ---
   procedureRoutes(app, context);
+  openbaarmakingRoutes(app, context);
 
   // --- Vernietigen, legal hold, vernietigingslijsten (OA-ontwerp vernietigen) ---
 

@@ -1,5 +1,11 @@
 # Wijzigingen
 
+## 0.24.0 — 2026-12-02
+
+- Woo, fase 2 (OA-ontwerp woo). Migratie 017: `woo_stukken`, de beoordeling per stuk in een behandeling.
+- Routes: `GET /procedures/:id/stukken` (de stukken van het dossier, ook in mappen daarin, met ontbrekende metadata en beoordeling), `PUT /procedures/:id/stukken/:object` (concept), `POST …/bevestigen` (vier ogen: niet door wie beoordeelde; een deels openbaar stuk vraagt een gelakte weergave; daarna sluiten de taken om te bevestigen) en `GET /procedures/:id/inventaris?formaat=csv|html`.
+- Bijwerken: migratie 017 gaat vanzelf bij de start (VPS 2).
+
 ## 0.23.0 — 2026-12-02
 
 - Woo-verzoeken (OA-ontwerp woo, fase 1). Migratie 016: procedures, procedurelog, taken, werkgroepen en medewerkers_gezien, met RLS per gemeente.
