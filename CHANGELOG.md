@@ -1,5 +1,12 @@
 # Wijzigingen
 
+## 0.23.0 — 2026-12-02
+
+- Woo-verzoeken (OA-ontwerp woo, fase 1). Migratie 016: procedures, procedurelog, taken, werkgroepen en medewerkers_gezien, met RLS per gemeente.
+- Routes: `/procedures` (lijst, starten), `/procedures/:id` en de acties stap, verdagen, opschorten, hervatten, besluit, afronden en wijzigen; `/objecten/:id/procedure`; `/taken` (voor mij of bij een stuk; toewijzen, afhandelen); `/werkgroepen` (beheer door informatiebeheer); `/medewerkers` (wie de assistent gebruikte, voor de keuzelijst).
+- De eerste taak *informatie vergaren* zet een net ontvangen verzoek door naar die stap.
+- Bijwerken: migratie 016 gaat vanzelf bij de start (VPS 2).
+
 ## 0.22.1 — 2026-12-01
 
 - De standaardtypen bevatten dossier versie 2 (met soort); nieuwe dossiers krijgen die versie.

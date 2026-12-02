@@ -38,6 +38,7 @@ import {
 } from "./objecten.js";
 import { meetKwaliteit } from "./kwaliteit.js";
 import { onderdelen, volgClassificatie, zetOnderdeelVan } from "./aggregaties.js";
+import { merkOp, procedureRoutes } from "./procedures.js";
 import {
   SELECTIELIJSTEN,
   beoordeelVoorstel,
@@ -108,6 +109,7 @@ export function bouwServer(opties: { middelen: Middelen; zoekindex: Zoekindex; d
     actor.niveau = ([0, 1, 2, 3] as const).find((n) => n === actor.niveau) ?? 0;
     actor.beheerder = actor.beheerder === true;
     actor.vrijgever = actor.vrijgever === true;
+    merkOp(gemeente, actor);
     return { gemeente, actor };
   }
 
@@ -962,6 +964,9 @@ export function bouwServer(opties: { middelen: Middelen; zoekindex: Zoekindex; d
       });
     },
   );
+
+  // --- Procedures (Woo-verzoek), taken en werkgroepen (OA-ontwerp woo) ---
+  procedureRoutes(app, context);
 
   // --- Vernietigen, legal hold, vernietigingslijsten (OA-ontwerp vernietigen) ---
 
